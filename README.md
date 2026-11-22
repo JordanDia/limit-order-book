@@ -1,5 +1,7 @@
 # Limit Order Book
 
+[![CI](https://github.com/JordanDia/limit-order-book/actions/workflows/ci.yaml/badge.svg)](https://github.com/JordanDia/limit-order-book/actions/workflows/ci.yaml)
+
 A limit order book and matching engine in C++20, tested with GoogleTest.
 
 An exchange keeps one order book per stock: every buy order (bid) and sell order (ask) that hasn't traded yet, sorted by price. When a new order comes in, the matching engine checks whether it crosses the other side of the book. If it does, trades happen; if anything is left over, a limit order rests in the book and waits.
