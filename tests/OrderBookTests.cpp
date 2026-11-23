@@ -278,6 +278,49 @@ TEST(OrderBook, CancelBestBidMovesToNextLevel)
     EXPECT_EQ(book.BestBid(), 9000);
 }
 
+TEST(OrderBook, CancelLastOrderAtLevel)
+{
+    OrderBook book;
+    book.AddLimit(Side::Buy, 10000, 25u);
+    book.AddLimit(Side::Buy, 10000, 50u);
+    AddResult b3 = book.AddLimit(Side::Buy, 11000, 100u);
+
+    EXPECT_EQ(book.BestBid(), 11000);
+    ASSERT_TRUE(b3.id.has_value());
+    bool c = book.Cancel(b3.id.value());
+
+    EXPECT_TRUE(c); 
+    EXPECT_EQ(book.BestBid(), 10000);
+}
+
+TEST(OrderBook, CancelOrderAtOldPrice)
+{
+    OrderBook book;
+    AddResult b1 = book.AddLimit(Side::Buy, 10000, 25u);
+    book.AddLimit(Side::Buy, 11000, 50u);
+
+    ASSERT_TRUE(b1.id.has_value());
+    bool c = book.Cancel(b1.id.value());
+
+    EXPECT_TRUE(c);
+    EXPECT_EQ(book.VolumeAt(Side::Buy, 11000), 50u);
+    EXPECT_EQ(book.VolumeAt(Side::Buy, 10000), 0u);
+}
+
+TEST(OrderBook, CancelPartiallyFilledOrder)
+{
+    OrderBook book;
+    AddResult b1 = book.AddLimit(Side::Buy, 10000, 500u);
+    book.AddLimit(Side::Sell, 9000, 50u);
+
+    EXPECT_EQ(book.VolumeAt(Side::Buy, 10000), 450u);
+    ASSERT_TRUE(b1.id.has_value());
+    EXPECT_TRUE(book.Cancel(b1.id.value()));
+
+    EXPECT_EQ(book.VolumeAt(Side::Buy, 10000), 0u);
+    EXPECT_EQ(book.BestBid(), std::nullopt);
+}
+
 TEST(OrderBook, MarketBuyFillsAskInPriceOrder)
 {
     OrderBook book;

@@ -15,9 +15,31 @@ AddResult OrderBook::AddLimit(Side side, Price price, Quantity qty)
 
     if (order.quantity > 0)
     {
-        auto& level = (side == Side::Buy) ? m_bids[price] : m_asks[price];
-        level.push_back(order);
-        m_orderIndex[m_nextId] = {side, price, std::prev(level.end()) };
+
+        if (side == Side::Buy)
+        {
+            auto [levelIt, inserted] = m_bids.try_emplace(price);
+            auto& level = levelIt->second;
+            level.push_back(order);
+
+            OrderLocation loc {};
+            loc.side = side;
+            loc.bidLevel = levelIt;
+            loc.it = std::prev(level.end());
+            m_orderIndex[m_nextId] = loc;
+        }
+        else
+        {
+            auto [levelIt, inserted] = m_asks.try_emplace(price);
+            auto& level = levelIt->second;
+            level.push_back(order);
+
+            OrderLocation loc {};
+            loc.side = side;
+            loc.askLevel = levelIt;
+            loc.it = std::prev(level.end());
+            m_orderIndex[m_nextId] = loc;
+        }
     }
     
     m_nextId++;
@@ -47,21 +69,19 @@ bool OrderBook::Cancel(OrderId id)
 
     OrderLocation& loc = found->second;
 
-    auto removeFrom = [&](auto& book)
+    auto removeFrom = [&](auto& book, auto levelIt)
     {
-        auto levelIt = book.find(loc.price);
         auto& level = levelIt->second;
-
         level.erase(loc.it);
-
+        
         if (level.empty())
             book.erase(levelIt);
     };
 
     if (loc.side == Side::Buy)
-        removeFrom(m_bids);
+        removeFrom(m_bids, loc.bidLevel);
     else
-        removeFrom(m_asks);
+        removeFrom(m_asks, loc.askLevel);
 
     m_orderIndex.erase(found);
     return true;

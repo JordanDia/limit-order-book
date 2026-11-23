@@ -35,10 +35,14 @@ struct Order
     Quantity quantity;
 };
 
+using BidMap = std::map<Price, std::list<Order>, std::greater<Price>>;
+using AskMap = std::map<Price, std::list<Order>>;
+
 struct OrderLocation
 {
     Side side;
-    Price price;
+    BidMap::iterator bidLevel;
+    AskMap::iterator askLevel;
     std::list<Order>::iterator it;
 };
 
@@ -60,8 +64,8 @@ private:
 
 private:
     OrderId m_nextId = 1;
-    std::map<Price, std::list<Order>, std::greater<Price>> m_bids;
-    std::map<Price, std::list<Order>> m_asks;
+    BidMap m_bids;
+    AskMap m_asks;
 
     std::unordered_map<OrderId, OrderLocation> m_orderIndex;
 };
