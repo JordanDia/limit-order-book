@@ -17,7 +17,7 @@ FetchContent_Declare(googletest
 FetchContent_MakeAvailable(googletest)
 
 enable_testing()
-add_executable(orderbook_tests tests/OrderBookTests.cpp)
+add_executable(orderbook_tests tests/OrderBookTests.cpp tests/ReferenceBook.cpp)
 target_link_libraries(orderbook_tests PRIVATE orderbook GTest::gtest_main)
 target_compile_options(orderbook_tests PRIVATE -Wall -Wextra)
 include(GoogleTest)
