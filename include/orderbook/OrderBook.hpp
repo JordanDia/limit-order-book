@@ -19,12 +19,16 @@ struct Trade
     OrderId sellId;
     Price price;
     Quantity quantity;
+
+    bool operator==(const Trade&) const = default;
 };
 
 struct AddResult
 {
     std::optional<OrderId> id;
     std::vector<Trade> trades;
+
+    bool operator==(const AddResult&) const = default;
 };
 
 struct Order
