@@ -74,6 +74,8 @@ ctest --test-dir build --output-on-failure
 
 The test suite covers resting orders, matching across levels, FIFO within a level, partial fills, cancels, market orders, validation, and a full multi-step scenario (`FullWorkedExample`) that checks every trade and the book after each step. A randomized test also runs 20 seeds of 4,000 random operations each against a simple reference implementation (`tests/ReferenceBook`) and checks that the two books agree after every step.
 
+GitHub Actions builds the project and runs the tests on every push with both GCC and Clang, and runs them again in a Clang Debug build with AddressSanitizer and UndefinedBehaviorSanitizer, which catch memory errors and undefined behaviour.
+
 ## Benchmark
 
 ```sh
