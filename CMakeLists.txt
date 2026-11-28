@@ -22,3 +22,7 @@ target_link_libraries(orderbook_tests PRIVATE orderbook GTest::gtest_main)
 target_compile_options(orderbook_tests PRIVATE -Wall -Wextra)
 include(GoogleTest)
 gtest_discover_tests(orderbook_tests)
+
+add_executable(orderbook_bench bench/Benchmark.cpp)
+target_link_libraries(orderbook_bench PRIVATE orderbook)
+target_compile_options(orderbook_bench PRIVATE -Wall -Wextra)
