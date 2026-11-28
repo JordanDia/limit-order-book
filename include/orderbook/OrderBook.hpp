@@ -52,6 +52,9 @@ struct OrderLocation
 
 class OrderBook {
 public:
+
+    explicit OrderBook(std::size_t expectedOrders = 0);
+
     AddResult AddLimit(Side side, Price price, Quantity qty);
     AddResult AddMarket(Side side, Quantity qty);
     bool Cancel(OrderId id);

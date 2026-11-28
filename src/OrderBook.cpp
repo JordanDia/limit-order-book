@@ -2,6 +2,12 @@
 #include <algorithm>
 #include <limits>
 
+
+OrderBook::OrderBook(std::size_t expectedOrders)
+{
+    m_orderIndex.reserve(expectedOrders);
+}
+
 AddResult OrderBook::AddLimit(Side side, Price price, Quantity qty)
 {
     if (qty == 0 || price <= 0)

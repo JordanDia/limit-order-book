@@ -22,6 +22,8 @@ Prices are integers in ticks (`15000` means $150.00), which avoids floating-poin
 ## API
 
 ```cpp
+explicit OrderBook(std::size_t expectedOrders = 0);  // reserves space in the order index
+
 AddResult AddLimit(Side side, Price price, Quantity qty);
 AddResult AddMarket(Side side, Quantity qty);
 bool Cancel(OrderId id);
@@ -80,17 +82,49 @@ cmake --build build-release --target orderbook_bench
 ./build-release/orderbook_bench
 ```
 
-The benchmark generates 1,000,000 operations from a fixed seed: 60% limit orders, 30% cancels of a random earlier limit order, and 10% market orders. Limit prices follow a normal distribution around 10,000 ticks (standard deviation 20) and quantities are uniform from 1 to 100. Buys and sells share one mid price, so about half the limit orders cross and trade straight away. After one untimed warm-up run, it times 5 runs, each on a fresh book, and reports the median.
+The benchmark generates 1,000,000 operations from a fixed seed: 60% limit orders, 30% cancels of a random earlier limit order, and 10% market orders. Limit prices follow a normal distribution around 10,000 ticks (standard deviation 20) and quantities are uniform from 1 to 100. Buys and sells share one mid price, so many limit orders cross and trade straight away.
 
-| Metric | Result |
+Every book is constructed with `OrderBook(ops.size())`, which pre-sizes the order index. After one untimed warm-up run, the benchmark measures:
+
+- **Throughput:** 5 timed runs, each on a fresh book, reporting the median.
+- **Latency:** one more run on a fresh book that times every operation on its own and reports percentiles.
+
+| Throughput | Result |
 |---|---|
-| Throughput | ~6.2 million ops/sec |
-| Average time per op | ~161 ns |
+| Operations per second | ~7.0 million |
+| Average time per op | ~143 ns |
 
-Measured on an Intel Core i9-12900KF, Windows 11, GCC 15.2 (MinGW-w64), `-O3` Release build. Medians across repeated runs varied by under 1%.
+| Latency per op | Result |
+|---|---|
+| p50 | 100–200 ns |
+| p90 | 300 ns |
+| p99 | 600 ns |
+| p99.9 | 800–900 ns |
+| max | ~70–130 µs (a different op each run) |
+
+Measured on an Intel Core i9-12900KF, Windows 11, GCC 15.2 (MinGW-w64), `-O3` Release build. Medians across repeated runs varied by about 3%.
+
+Notes on the latency numbers:
+
+- On Windows `steady_clock` ticks every 100 ns, so per-op latencies are rounded to multiples of 100 ns. Each measurement also includes the cost of two `now()` calls. The low percentiles are therefore approximate; p99 and above are less affected.
+- The max varies from run to run and lands on a different operation each time, which points to the OS (thread preemption, interrupts, core migration on a hybrid CPU) rather than the book itself.
+
+### Finding: hash table rehashing caused a 1.8 ms tail spike
+
+The first latency run showed a max of about 1.8 ms, roughly 10,000 times the median, and it was on the **same operation (index 901,030) in every run**. A spike at a fixed point is caused by the code, not the OS. That operation was a limit order, which inserts into the `std::unordered_map` order index. When the number of resting orders reaches a new high, the map grows its bucket array and moves every entry into it in one go, which took about 1.8 ms.
+
+`OrderBook` now takes an optional `expectedOrders` argument and reserves the index up front. With it:
+
+| | Before | After |
+|---|---|---|
+| Max latency | ~1.8 ms, always the same op | ~70–130 µs, a different op each run |
+| Throughput | ~6.2M ops/sec | ~7.0M ops/sec |
+
+Throughput improved by more than the one spike accounts for, because the index had also been rehashing at every smaller growth step on the way up.
 
 ## Possible improvements
 
 - Keep a running total per level to make `VolumeAt` O(log P).
 - Replace `std::list` nodes with a preallocated pool, and try a flat price-indexed array for the levels, to cut allocations and cache misses.
-- Per-operation latency percentiles (p50/p99/p99.9) alongside the throughput benchmark.
+- Use a cycle counter (`rdtsc`) for latency, to get below the 100 ns resolution of `steady_clock` on Windows.
+- Pin the benchmark thread to one core and raise its priority, to reduce OS noise in the tail.
