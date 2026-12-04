@@ -22,7 +22,7 @@ Prices are integers in ticks (`15000` means $150.00), which avoids floating-poin
 ## API
 
 ```cpp
-explicit OrderBook(std::size_t expectedOrders = 0);  // reserves space in the order index
+explicit OrderBook(std::size_t expectedOrders = 0);  // reserves space in the order pool and index
 
 AddResult AddLimit(Side side, Price price, Quantity qty);
 AddResult AddMarket(Side side, Quantity qty);
@@ -36,17 +36,26 @@ const Order* GetOrder(OrderId id) const;
 
 `AddResult` holds the new order's id (`std::nullopt` if it was rejected) and the list of trades it caused.
 
+`expectedOrders` reserves space in both the order pool and the order index. The pointer returned by `GetOrder` points into the pool, so it is only valid until the next call that changes the book: adding an order can grow the pool and move it, and a filled or cancelled order's slot is reused.
+
 ## Design
 
 ```cpp
-std::map<Price, std::list<Order>, std::greater<Price>> m_bids;  // highest price first
-std::map<Price, std::list<Order>>                      m_asks;  // lowest price first
-std::unordered_map<OrderId, OrderLocation>             m_orderIndex;
+std::vector<OrderNode>                      m_orders;      // pool: every order lives here
+Slot                                        m_freeHead;    // first unused slot in the pool
+std::map<Price, Level, std::greater<Price>> m_bids;        // highest price first
+std::map<Price, Level>                      m_asks;        // lowest price first
+std::unordered_map<OrderId, OrderLocation>  m_orderIndex;
+
+struct OrderNode { Order order; Slot prev, next; };  // Slot = uint32_t index into m_orders
+struct Level     { Slot head, tail; };               // oldest and newest order at a price
 ```
 
+- **All orders live in one preallocated pool**, a `std::vector<OrderNode>`. A slot is a 32-bit index into it, and `NIL` (the largest `uint32_t`) means "no slot". Adding an order takes a slot and never allocates once the pool is warm.
+- **Each price level is a doubly linked list through the pool**, linked by `prev`/`next` indices. `Level` holds only the head (oldest order, which matches first) and the tail (newest, where new orders join), so price-time priority is the order of the links. Indices are used instead of pointers because they stay valid when the vector grows and are half the size.
+- **Freed slots form an intrusive free list.** A removed order's slot is pushed onto a singly linked list that reuses the slot's own `next` field, starting at `m_freeHead`. The next new order pops it. Both are O(1), and the list needs no memory of its own. Levels need `prev` because Cancel removes from the middle; the free list is only ever pushed and popped at the front, so it doesn't.
 - **One `std::map` per side, keyed by price.** The comparators are opposite, so `begin()` is always the best price on both sides. Bids sort highest first, asks lowest first.
-- **A `std::list<Order>` per price level** is the FIFO queue for time priority. New orders go on the back, and matching takes from the front.
-- **An index from order id to its location** (side, an iterator to the price level in the map, and an iterator into the level's list). `std::map` and `std::list` iterators stay valid when other elements are inserted or erased, so the index can point straight at an order and its level, and Cancel can remove both without searching.
+- **An index from order id to its location** (side, an iterator to the price level in the map, and the order's slot). `std::map` iterators stay valid when other levels are inserted or erased, and a slot never moves while its order rests, so Cancel can unlink the order and erase an emptied level without searching.
 - **One matching loop.** `Match` is a template over the opposite book's map type, so the same code serves buys (walking the asks) and sells (walking the bids). A market order reuses it with a price that always crosses: `numeric_limits<Price>::max()` for a buy, `min()` for a sell. Trades use the resting order's price, so that sentinel never appears in a trade.
 
 ## Cost of each operation
@@ -55,9 +64,9 @@ P is the number of price levels on a side, F the number of fills an incoming ord
 
 | Operation | Cost | Why |
 |---|---|---|
-| `AddLimit` that rests without trading | O(log P) | Find or create the price level in the map; the list append and index insert are O(1) |
+| `AddLimit` that rests without trading | O(log P) | Find or create the price level in the map; linking the order onto the level and the index insert are O(1) |
 | `AddLimit` / `AddMarket` that trades | O(log P + F) | Each fill is O(1) at the front of the best level; removing an emptied level from the front of the map is amortized O(1) |
-| `Cancel` | O(1) | The index stores iterators to both the order and its price level, so the order is erased from its list and an emptied level is erased from the map without any search |
+| `Cancel` | O(1) | The index stores the order's slot and an iterator to its price level, so the order is unlinked from its level and an emptied level is erased from the map without any search |
 | `BestBid` / `BestAsk` | O(1) | `begin()` of the map |
 | `VolumeAt` | O(log P + N) | Find the level, then sum its orders |
 | `GetOrder` | O(1) average | Hash lookup in the index |
@@ -86,25 +95,25 @@ cmake --build build-release --target orderbook_bench
 
 The benchmark generates 1,000,000 operations from a fixed seed: 60% limit orders, 30% cancels of a random earlier limit order, and 10% market orders. Limit prices follow a normal distribution around 10,000 ticks (standard deviation 20) and quantities are uniform from 1 to 100. Buys and sells share one mid price, so many limit orders cross and trade straight away.
 
-Every book is constructed with `OrderBook(ops.size())`, which pre-sizes the order index. After one untimed warm-up run, the benchmark measures:
+Every book is constructed with `OrderBook(ops.size())`, which pre-sizes the order pool and index. After one untimed warm-up run, the benchmark measures:
 
 - **Throughput:** 5 timed runs, each on a fresh book, reporting the median.
 - **Latency:** one more run on a fresh book that times every operation on its own and reports percentiles.
 
 | Throughput | Result |
 |---|---|
-| Operations per second | ~7.0 million |
-| Average time per op | ~143 ns |
+| Operations per second | ~8.2 million |
+| Average time per op | ~122 ns |
 
 | Latency per op | Result |
 |---|---|
-| p50 | 100–200 ns |
+| p50 | 100 ns |
 | p90 | 300 ns |
-| p99 | 600 ns |
-| p99.9 | 800–900 ns |
-| max | ~70–130 µs (a different op each run) |
+| p99 | 500 ns |
+| p99.9 | 700–800 ns |
+| max | ~65–600 µs (a different op each run) |
 
-Measured on an Intel Core i9-12900KF, Windows 11, GCC 15.2 (MinGW-w64), `-O3` Release build. Medians across repeated runs varied by about 3%.
+Measured on an Intel Core i9-12900KF, Windows 11, GCC 15.2 (MinGW-w64), `-O3` Release build. Throughput was about 8.2M ops/sec in two of three runs and 7.8M in the third, where all five timed runs were slower, which points to background load on the machine rather than the code.
 
 Notes on the latency numbers:
 
@@ -124,9 +133,24 @@ The first latency run showed a max of about 1.8 ms, roughly 10,000 times the med
 
 Throughput improved by more than the one spike accounts for, because the index had also been rehashing at every smaller growth step on the way up.
 
+### Order pool vs `std::list`
+
+The first version stored each price level as a `std::list<Order>`, so every resting order was a separate heap allocation, and walking a level followed pointers to wherever the allocator had put each node. Replacing the lists with the pool described under [Design](#design) gave:
+
+| | `std::list` levels | Order pool |
+|---|---|---|
+| Throughput | ~7.0M ops/sec | **~8.2M ops/sec** (+17%) |
+| Average time per op | ~143 ns | **~122 ns** |
+| p50 | 100–200 ns | 100 ns |
+| p99 | 600 ns | **500 ns** |
+| p99.9 | 800–900 ns | **700–800 ns** |
+
+Same benchmark, seed and machine for both. The average op got about 20 ns faster, but p99 and p99.9 each dropped by about 100 ns, which fits removing allocation: an occasional slow `malloc` shows up at p99 and above, and the pool makes no allocations once it has grown to size. The levels are still stored in a `std::map` and the index in a `std::unordered_map`, both node-based, so most of the remaining time is likely spent following their pointers.
+
 ## Possible improvements
 
 - Keep a running total per level to make `VolumeAt` O(log P).
-- Replace `std::list` nodes with a preallocated pool, and try a flat price-indexed array for the levels, to cut allocations and cache misses.
+- Replace the `std::map` of levels with a flat array indexed by price, to remove the remaining tree lookups and cache misses.
+- Order ids are handed out in sequence, so the `unordered_map` index could be a plain array indexed by id, trading memory for a lookup with no hashing.
 - Use a cycle counter (`rdtsc`) for latency, to get below the 100 ns resolution of `steady_clock` on Windows.
 - Pin the benchmark thread to one core and raise its priority, to reduce OS noise in the tail.
