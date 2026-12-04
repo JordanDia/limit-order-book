@@ -5,6 +5,7 @@
 
 OrderBook::OrderBook(std::size_t expectedOrders)
 {
+    m_orders.reserve(expectedOrders);
     m_orderIndex.reserve(expectedOrders);
 }
 
@@ -14,36 +15,38 @@ AddResult OrderBook::AddLimit(Side side, Price price, Quantity qty)
         return { std::nullopt, {} };
 
     AddResult result { m_nextId, {} };
-    
     Order order { m_nextId, side, price, qty };
-    
     MatchIncoming(order, result.trades);
 
     if (order.quantity > 0)
     {
-
+        Slot slot = Allocate(order);
         if (side == Side::Buy)
         {
             auto [levelIt, inserted] = m_bids.try_emplace(price);
             auto& level = levelIt->second;
-            level.push_back(order);
+
+            PushBack(level, slot);
 
             OrderLocation loc {};
             loc.side = side;
             loc.bidLevel = levelIt;
-            loc.it = std::prev(level.end());
+            loc.slot = slot;
+
             m_orderIndex[m_nextId] = loc;
         }
         else
         {
             auto [levelIt, inserted] = m_asks.try_emplace(price);
             auto& level = levelIt->second;
-            level.push_back(order);
+
+            PushBack(level, slot);
 
             OrderLocation loc {};
             loc.side = side;
             loc.askLevel = levelIt;
-            loc.it = std::prev(level.end());
+            loc.slot = slot;
+
             m_orderIndex[m_nextId] = loc;
         }
     }
@@ -78,9 +81,12 @@ bool OrderBook::Cancel(OrderId id)
     auto removeFrom = [&](auto& book, auto levelIt)
     {
         auto& level = levelIt->second;
-        level.erase(loc.it);
-        
-        if (level.empty())
+
+        Slot slot = loc.slot;
+        Unlink(level, slot);
+        Free(slot);
+
+        if (level.head == NIL)
             book.erase(levelIt);
     };
 
@@ -116,30 +122,30 @@ std::optional<Price> OrderBook::BestAsk() const
 Quantity OrderBook::VolumeAt(Side side, Price price) const
 {
     Quantity total = 0;
+    Slot curr = NIL;
     if (side == Side::Buy)
     {
-        auto level = m_bids.find(price);
-
-        if (level == m_bids.end())
+        auto levelIt = m_bids.find(price);
+        if (levelIt == m_bids.end())
             return 0;
 
-        for (const auto& order : level->second)
-        {
-            total += order.quantity;
-        }
+        curr = levelIt->second.head;
     }
     else
     {
-        auto level = m_asks.find(price);
-
-        if (level == m_asks.end())
+        auto levelIt = m_asks.find(price);
+        if (levelIt == m_asks.end())
             return 0;
 
-        for (const auto& order : level->second)
-        {
-            total += order.quantity;
-        }
+        curr = levelIt->second.head;
     }
+
+    while (curr != NIL)
+    {
+        total += m_orders[curr].order.quantity;
+        curr = m_orders[curr].next;
+    }
+    
     return total;
 }
 
@@ -149,7 +155,7 @@ const Order* OrderBook::GetOrder(OrderId id) const
     if (found == m_orderIndex.end())
         return nullptr;
         
-    return &*found->second.it;
+    return &(m_orders[found->second.slot].order);
 }
 
 template <typename OppositeBook>
@@ -163,7 +169,7 @@ void OrderBook::Match(Order& incoming, OppositeBook& opposite, std::vector<Trade
             break;
 
         auto& level = opposite.begin()->second;
-        Order& resting = level.front();
+        Order& resting = m_orders[level.head].order;
 
         Quantity fill = std::min(incoming.quantity, resting.quantity);
 
@@ -179,10 +185,13 @@ void OrderBook::Match(Order& incoming, OppositeBook& opposite, std::vector<Trade
         if (resting.quantity == 0)
         {
             m_orderIndex.erase(resting.id);
-            level.pop_front();
+
+            Slot slot = level.head;
+            Unlink(level, slot);
+            Free(slot);
         }
         
-        if (level.empty())
+        if (level.head == NIL)
             opposite.erase(opposite.begin());
     }
 }
@@ -193,4 +202,72 @@ void OrderBook::MatchIncoming(Order& incoming, std::vector<Trade>& trades)
         Match(incoming, m_asks, trades);
     else
         Match(incoming, m_bids, trades);
+}
+
+Slot OrderBook::Allocate(const Order& order)
+{
+    Slot s = static_cast<Slot>(m_orders.size());
+    if (m_freeHead != NIL)
+    {
+        s = m_freeHead;
+        m_freeHead = m_orders[m_freeHead].next;
+
+        m_orders[s].order = order;
+        m_orders[s].prev = NIL;
+        m_orders[s].next = NIL;
+    }
+    else
+    {
+        m_orders.push_back({ order, NIL, NIL });
+    }
+    
+    return s;
+}
+
+void OrderBook::Free(Slot s)
+{
+    m_orders[s].next = m_freeHead;
+    m_freeHead = s;
+}
+
+void OrderBook::PushBack(Level& level, Slot s)
+{
+    if (level.head == NIL)
+    {
+        level.head = s;
+        level.tail = s;
+    }
+    else
+    {
+        m_orders[level.tail].next = s;
+        m_orders[s].prev = level.tail;
+        level.tail = s;
+    }
+}
+
+void OrderBook::Unlink(Level& level, Slot s)
+{
+    if (m_orders[s].prev == NIL && m_orders[s].next == NIL)
+    {
+        level.head = NIL;
+        level.tail = NIL;
+    }
+    else if (m_orders[s].next == NIL)
+    {
+        level.tail = m_orders[s].prev;
+        m_orders[level.tail].next = NIL;
+    }
+    else if (m_orders[s].prev == NIL)
+    {
+        level.head = m_orders[s].next;
+        m_orders[level.head].prev = NIL;
+    }
+    else
+    {
+        OrderNode& prevNode = m_orders[m_orders[s].prev];
+        OrderNode& nextNode = m_orders[m_orders[s].next];
+
+        prevNode.next = m_orders[s].next;
+        nextNode.prev = m_orders[s].prev;
+    }
 }

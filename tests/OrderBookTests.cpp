@@ -433,6 +433,99 @@ TEST(OrderBook, NonPositiveLimitPriceIsRejected)
     EXPECT_EQ(*validBuy.id, 2u);
 }
 
+TEST(OrderBook, SlotReuse)
+{
+    OrderBook book;
+    AddResult b1 = book.AddLimit(Side::Buy, 20000, 100u);
+    
+    ASSERT_TRUE(b1.id.has_value());
+    book.Cancel(b1.id.value());
+    
+    AddResult b2 = book.AddLimit(Side::Buy, 20000, 50u);
+    EXPECT_EQ(book.GetOrder(b1.id.value()), nullptr);
+    
+    ASSERT_TRUE(b2.id.has_value());
+    const Order* o2 = book.GetOrder(b2.id.value());
+    ASSERT_NE(o2, nullptr);
+    EXPECT_EQ(o2->quantity, 50u);
+
+    EXPECT_EQ(book.VolumeAt(Side::Buy, 20000), 50u);
+
+    AddResult s1 = book.AddLimit(Side::Sell, 15000, 100u);
+    ASSERT_EQ(s1.trades.size(), 1u);
+    EXPECT_EQ(s1.trades[0].buyId, b2.id.value());
+}
+
+TEST(OrderBook, SlotGrowth)
+{
+    // Reserve 2 slots so the pool has to grow many times
+    OrderBook book(2);
+    constexpr int kOrders = 1000;
+    constexpr Price kBasePrice = 10000;
+    constexpr int kLevels = 5;
+    constexpr Quantity kQty = 10u;
+
+    // Rest 1000 bids spread over 5 price levels
+    std::vector<OrderId> ids;
+    for (int i = 0; i < kOrders; i++)
+    {
+        AddResult r = book.AddLimit(Side::Buy, kBasePrice + i % kLevels, kQty);
+        ASSERT_TRUE(r.id.has_value());
+        ASSERT_TRUE(r.trades.empty());
+        ids.push_back(r.id.value());
+    }
+
+    // Cancel every other one: 500 freed slots, 100 orders left per level
+    for (int i = 0; i < kOrders; i += 2)
+        EXPECT_TRUE(book.Cancel(ids[i]));
+
+    for (int level = 0; level < kLevels; level++)
+        EXPECT_EQ(book.VolumeAt(Side::Buy, kBasePrice + level), 100u * kQty);
+
+    // Add 500 more: these reuse the freed slots
+    for (int i = 0; i < kOrders / 2; i++)
+    {
+        AddResult r = book.AddLimit(Side::Buy, kBasePrice + i % kLevels, kQty);
+        ASSERT_TRUE(r.id.has_value());
+        ids.push_back(r.id.value());
+    }
+
+    for (int level = 0; level < kLevels; level++)
+        EXPECT_EQ(book.VolumeAt(Side::Buy, kBasePrice + level), 200u * kQty);
+
+    // Cancelled ids stay gone even though their slots were reused
+    for (int i = 0; i < kOrders; i += 2)
+        EXPECT_EQ(book.GetOrder(ids[i]), nullptr);
+
+    // Sweep the whole book with one market sell
+    constexpr int kLive = kOrders / 2 + kOrders / 2;
+    AddResult sweep = book.AddMarket(Side::Sell, kLive * kQty);
+    ASSERT_EQ(sweep.trades.size(), static_cast<std::size_t>(kLive));
+
+    Quantity traded = 0;
+    for (std::size_t i = 0; i < sweep.trades.size(); i++)
+    {
+        traded += sweep.trades[i].quantity;
+
+        if (i == 0)
+            continue;
+
+        // Best price first; same price trades in time order (ids increase)
+        const Trade& prev = sweep.trades[i - 1];
+        const Trade& curr = sweep.trades[i];
+        EXPECT_GE(prev.price, curr.price);
+        if (prev.price == curr.price)
+        {
+            EXPECT_LT(prev.buyId, curr.buyId);
+        }
+    }
+    EXPECT_EQ(traded, kLive * kQty);
+
+    EXPECT_EQ(book.BestBid(), std::nullopt);
+    for (int level = 0; level < kLevels; level++)
+        EXPECT_EQ(book.VolumeAt(Side::Buy, kBasePrice + level), 0u);
+}
+
 TEST(OrderBook, FullWorkedExample)
 {
     OrderBook book;
