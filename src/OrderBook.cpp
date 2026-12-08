@@ -1,17 +1,25 @@
 #include "orderbook/OrderBook.hpp"
 #include <algorithm>
 #include <limits>
+#include <stdexcept>
 
-
-OrderBook::OrderBook(std::size_t expectedOrders)
+OrderBook::OrderBook(Price minPrice, Price maxPrice, std::size_t expectedOrders)
+    : m_minPrice(minPrice), m_maxPrice(maxPrice)
 {
+
+    if (minPrice >= maxPrice)
+        throw std::invalid_argument("minPrice must be below maxPrice");
+
+    m_bids.resize(maxPrice - minPrice + 1);
+    m_asks.resize(maxPrice - minPrice + 1);
+
     m_orders.reserve(expectedOrders);
     m_orderIndex.reserve(expectedOrders);
 }
 
 AddResult OrderBook::AddLimit(Side side, Price price, Quantity qty)
 {
-    if (qty == 0 || price <= 0)
+    if (qty == 0 || price < m_minPrice || price > m_maxPrice)
         return { std::nullopt, {} };
 
     AddResult result { m_nextId, {} };
@@ -21,34 +29,31 @@ AddResult OrderBook::AddLimit(Side side, Price price, Quantity qty)
     if (order.quantity > 0)
     {
         Slot slot = Allocate(order);
+        std::size_t index = static_cast<std::size_t>(price - m_minPrice);
+        auto& book = (side == Side::Buy) ? m_bids : m_asks;
+        Level& level = book[index];
+
         if (side == Side::Buy)
         {
-            auto [levelIt, inserted] = m_bids.try_emplace(price);
-            auto& level = levelIt->second;
-
-            PushBack(level, slot);
-
-            OrderLocation loc {};
-            loc.side = side;
-            loc.bidLevel = levelIt;
-            loc.slot = slot;
-
-            m_orderIndex[m_nextId] = loc;
-        }
+            m_restingBids++;
+            if (m_bids[m_bestBidIndex].head == NIL || index > m_bestBidIndex)
+                m_bestBidIndex = index;
+        }  
         else
         {
-            auto [levelIt, inserted] = m_asks.try_emplace(price);
-            auto& level = levelIt->second;
-
-            PushBack(level, slot);
-
-            OrderLocation loc {};
-            loc.side = side;
-            loc.askLevel = levelIt;
-            loc.slot = slot;
-
-            m_orderIndex[m_nextId] = loc;
+            m_restingAsks++;
+            if (m_asks[m_bestAskIndex].head == NIL || index < m_bestAskIndex)
+                m_bestAskIndex = index;
         }
+
+        PushBack(level, slot);
+
+        OrderLocation loc {};
+        loc.side = side;
+        loc.level = static_cast<std::uint32_t>(index);
+        loc.slot = slot;
+
+        m_orderIndex[m_nextId] = loc;
     }
     
     m_nextId++;
@@ -77,23 +82,27 @@ bool OrderBook::Cancel(OrderId id)
         return false;
 
     OrderLocation& loc = found->second;
+    auto& book = (loc.side == Side::Buy) ? m_bids : m_asks;
+    auto index = loc.level;
 
-    auto removeFrom = [&](auto& book, auto levelIt)
-    {
-        auto& level = levelIt->second;
+    auto& level = book[index];
 
-        Slot slot = loc.slot;
-        Unlink(level, slot);
-        Free(slot);
-
-        if (level.head == NIL)
-            book.erase(levelIt);
-    };
+    Slot slot = loc.slot;
+    Unlink(level, slot);
+    Free(slot);
 
     if (loc.side == Side::Buy)
-        removeFrom(m_bids, loc.bidLevel);
+        m_restingBids--;
     else
-        removeFrom(m_asks, loc.askLevel);
+        m_restingAsks--;
+
+    if (level.head == NIL)
+    {
+        if (loc.side == Side::Buy && index == m_bestBidIndex && m_restingBids != 0)
+            UpdateBestBid();
+        else if (loc.side == Side::Sell && index == m_bestAskIndex && m_restingAsks != 0)
+            UpdateBestAsk();
+    }
 
     m_orderIndex.erase(found);
     return true;
@@ -101,44 +110,32 @@ bool OrderBook::Cancel(OrderId id)
 
 std::optional<Price> OrderBook::BestBid() const
 {
-    auto beginIt = m_bids.begin();
-
-    if (beginIt != m_bids.end())
-        return beginIt->first;
+    if (m_restingBids != 0)
+        return static_cast<Price>(m_bestBidIndex + m_minPrice);
 
     return std::nullopt;
 }
 
 std::optional<Price> OrderBook::BestAsk() const
 {
-    auto beginIt = m_asks.begin();
-
-    if (beginIt != m_asks.end())
-        return beginIt->first;
+    if (m_restingAsks != 0)
+        return static_cast<Price>(m_bestAskIndex + m_minPrice);
 
     return std::nullopt;
 }
 
 Quantity OrderBook::VolumeAt(Side side, Price price) const
 {
+    if (price < m_minPrice || price > m_maxPrice)
+        return 0;
+
     Quantity total = 0;
     Slot curr = NIL;
-    if (side == Side::Buy)
-    {
-        auto levelIt = m_bids.find(price);
-        if (levelIt == m_bids.end())
-            return 0;
+    std::size_t index = static_cast<std::size_t>(price - m_minPrice);
 
-        curr = levelIt->second.head;
-    }
-    else
-    {
-        auto levelIt = m_asks.find(price);
-        if (levelIt == m_asks.end())
-            return 0;
-
-        curr = levelIt->second.head;
-    }
+    auto& book = (side == Side::Buy) ? m_bids : m_asks;
+    const auto& level = book[index];
+    curr = level.head;
 
     while (curr != NIL)
     {
@@ -158,17 +155,22 @@ const Order* OrderBook::GetOrder(OrderId id) const
     return &(m_orders[found->second.slot].order);
 }
 
-template <typename OppositeBook>
-void OrderBook::Match(Order& incoming, OppositeBook& opposite, std::vector<Trade>& trades)
+void OrderBook::Match(Order& incoming, std::vector<Level>& opposite, std::vector<Trade>& trades)
 {
-    while (incoming.quantity > 0 && !opposite.empty())
+    while (incoming.quantity > 0)
     {
-        Price bestPrice = opposite.begin()->first;
+        std::size_t bestOppositeIndex = (incoming.side == Side::Buy) ? m_bestAskIndex : m_bestBidIndex;
+
+        if (opposite[bestOppositeIndex].head == NIL)
+            break;
+
+        auto& level = opposite[bestOppositeIndex];
+
+        Price bestPrice = bestOppositeIndex + m_minPrice;
         bool crosses = (incoming.side == Side::Buy) ? incoming.price >= bestPrice : incoming.price <= bestPrice;
         if (!crosses)
             break;
-
-        auto& level = opposite.begin()->second;
+        
         Order& resting = m_orders[level.head].order;
 
         Quantity fill = std::min(incoming.quantity, resting.quantity);
@@ -189,10 +191,20 @@ void OrderBook::Match(Order& incoming, OppositeBook& opposite, std::vector<Trade
             Slot slot = level.head;
             Unlink(level, slot);
             Free(slot);
+
+            if (incoming.side == Side::Buy)
+                m_restingAsks--;
+            else
+                m_restingBids--;
         }
         
         if (level.head == NIL)
-            opposite.erase(opposite.begin());
+        {
+            if (incoming.side == Side::Buy && m_restingAsks != 0)
+                UpdateBestAsk();
+            else if (incoming.side == Side::Sell && m_restingBids != 0)
+                UpdateBestBid();
+        }
     }
 }
 
@@ -269,5 +281,29 @@ void OrderBook::Unlink(Level& level, Slot s)
 
         prevNode.next = m_orders[s].next;
         nextNode.prev = m_orders[s].prev;
+    }
+}
+
+void OrderBook::UpdateBestBid()
+{
+    for (std::size_t i = m_bestBidIndex; i-- > 0; )
+    {
+        if (m_bids[i].head != NIL)
+        {
+            m_bestBidIndex = i;
+            break;
+        }
+    }
+}
+
+void OrderBook::UpdateBestAsk()
+{
+    for (std::size_t i = m_bestAskIndex + 1; i < m_asks.size(); i++)
+    {
+        if (m_asks[i].head != NIL)
+        {
+            m_bestAskIndex = i;
+            break;
+        }
     }
 }

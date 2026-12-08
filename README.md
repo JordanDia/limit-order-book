@@ -14,7 +14,7 @@ Matching follows **price-time priority**: the best price trades first, and among
 - **Market orders**: trade against the opposite side with no price limit. Anything left once that side is empty is discarded, never rested.
 - **Cancel** a resting order by id.
 - **Queries**: best bid, best ask, total volume at a price, and lookup of a resting order by id.
-- **Validation**: a quantity of 0 or a limit price of 0 or below is rejected without using up an id.
+- **Validation**: a quantity of 0, or a limit price outside the book's price band, is rejected without using up an id.
 - Trades always execute at the **resting** order's price.
 
 Prices are integers in ticks (`15000` means $150.00), which avoids floating-point rounding.
@@ -22,7 +22,7 @@ Prices are integers in ticks (`15000` means $150.00), which avoids floating-poin
 ## API
 
 ```cpp
-explicit OrderBook(std::size_t expectedOrders = 0);  // reserves space in the order pool and index
+explicit OrderBook(Price minPrice, Price maxPrice, std::size_t expectedOrders = 0);
 
 AddResult AddLimit(Side side, Price price, Quantity qty);
 AddResult AddMarket(Side side, Quantity qty);
@@ -36,6 +36,8 @@ const Order* GetOrder(OrderId id) const;
 
 `AddResult` holds the new order's id (`std::nullopt` if it was rejected) and the list of trades it caused.
 
+`minPrice` and `maxPrice` set the price band the book covers, both ends included. The book allocates one level per tick in the band for each side up front, and a limit order priced outside the band is rejected. The constructor throws `std::invalid_argument` unless `minPrice` is below `maxPrice`. The tests and the benchmark use a band of 5,000 to 30,000 ticks ($50.00 to $300.00).
+
 `expectedOrders` reserves space in both the order pool and the order index. The pointer returned by `GetOrder` points into the pool, so it is only valid until the next call that changes the book: adding an order can grow the pool and move it, and a filled or cancelled order's slot is reused.
 
 ## Design
@@ -43,8 +45,12 @@ const Order* GetOrder(OrderId id) const;
 ```cpp
 std::vector<OrderNode>                      m_orders;      // pool: every order lives here
 Slot                                        m_freeHead;    // first unused slot in the pool
-std::map<Price, Level, std::greater<Price>> m_bids;        // highest price first
-std::map<Price, Level>                      m_asks;        // lowest price first
+std::vector<Level>                          m_bids;        // one level per price in the band
+std::vector<Level>                          m_asks;        // index = price - m_minPrice
+std::size_t                                 m_bestBidIndex;
+std::size_t                                 m_bestAskIndex;
+std::size_t                                 m_restingBids; // orders resting on each side
+std::size_t                                 m_restingAsks;
 std::unordered_map<OrderId, OrderLocation>  m_orderIndex;
 
 struct OrderNode { Order order; Slot prev, next; };  // Slot = uint32_t index into m_orders
@@ -54,22 +60,25 @@ struct Level     { Slot head, tail; };               // oldest and newest order 
 - **All orders live in one preallocated pool**, a `std::vector<OrderNode>`. A slot is a 32-bit index into it, and `NIL` (the largest `uint32_t`) means "no slot". Adding an order takes a slot and never allocates once the pool is warm.
 - **Each price level is a doubly linked list through the pool**, linked by `prev`/`next` indices. `Level` holds only the head (oldest order, which matches first) and the tail (newest, where new orders join), so price-time priority is the order of the links. Indices are used instead of pointers because they stay valid when the vector grows and are half the size.
 - **Freed slots form an intrusive free list.** A removed order's slot is pushed onto a singly linked list that reuses the slot's own `next` field, starting at `m_freeHead`. The next new order pops it. Both are O(1), and the list needs no memory of its own. Levels need `prev` because Cancel removes from the middle; the free list is only ever pushed and popped at the front, so it doesn't.
-- **One `std::map` per side, keyed by price.** The comparators are opposite, so `begin()` is always the best price on both sides. Bids sort highest first, asks lowest first.
-- **An index from order id to its location** (side, an iterator to the price level in the map, and the order's slot). `std::map` iterators stay valid when other levels are inserted or erased, and a slot never moves while its order rests, so Cancel can unlink the order and erase an emptied level without searching.
-- **One matching loop.** `Match` is a template over the opposite book's map type, so the same code serves buys (walking the asks) and sells (walking the bids). A market order reuses it with a price that always crosses: `numeric_limits<Price>::max()` for a buy, `min()` for a sell. Trades use the resting order's price, so that sentinel never appears in a trade.
+- **One flat array of levels per side, indexed by price.** The level for a price is at `price - m_minPrice`, so finding it is a subtraction and one array access, with no tree to walk and nothing to allocate. Every level in the band exists from the start; a level with `head == NIL` has no orders. With a band of 5,000 to 30,000 ticks that is 25,001 levels of 8 bytes each, about 200 KB per side.
+- **The best bid and best ask are tracked as indices.** Adding an order at a better price updates the index directly. When the best level empties, through a fill or a cancel, the book scans to the next level that has orders: downwards for bids, upwards for asks. The book also counts the orders resting on each side. When a side's count reaches zero there is nothing to find, so the scan is skipped, and `BestBid`/`BestAsk` report that side as empty.
+- **An index from order id to its location** (side, the index of its price level, and the order's slot). Neither a level's index nor a resting order's slot ever changes, so Cancel can unlink the order without searching.
+- **One matching loop.** `Match` takes the opposite side's levels, so the same code serves buys (walking the asks) and sells (walking the bids). A market order reuses it with a price that always crosses: `numeric_limits<Price>::max()` for a buy, `min()` for a sell. Trades use the resting order's price, so that sentinel never appears in a trade.
 
 ## Cost of each operation
 
-P is the number of price levels on a side, F the number of fills an incoming order makes, and N the number of orders resting at one price.
+F is the number of fills an incoming order makes, N the number of orders resting at one price, and S the number of empty levels the book steps over to reach the next level with orders.
 
 | Operation | Cost | Why |
 |---|---|---|
-| `AddLimit` that rests without trading | O(log P) | Find or create the price level in the map; linking the order onto the level and the index insert are O(1) |
-| `AddLimit` / `AddMarket` that trades | O(log P + F) | Each fill is O(1) at the front of the best level; removing an emptied level from the front of the map is amortized O(1) |
-| `Cancel` | O(1) | The index stores the order's slot and an iterator to its price level, so the order is unlinked from its level and an emptied level is erased from the map without any search |
-| `BestBid` / `BestAsk` | O(1) | `begin()` of the map |
-| `VolumeAt` | O(log P + N) | Find the level, then sum its orders |
+| `AddLimit` that rests without trading | O(1) | The level is found by index; linking the order onto the level and the index insert are O(1) |
+| `AddLimit` / `AddMarket` that trades | O(F + S) | Each fill is O(1) at the front of the best level; each time a level empties, the book scans to the next one with orders |
+| `Cancel` | O(1), or O(S) if it empties the best level | The index stores the order's slot and its level's index, so the order is unlinked without any search; emptying the best level triggers the scan |
+| `BestBid` / `BestAsk` | O(1) | The tracked best index |
+| `VolumeAt` | O(N) | The level is found by index, then its orders are summed |
 | `GetOrder` | O(1) average | Hash lookup in the index |
+
+S is the trade-off against a tree. In a dense book the next level is one or two ticks away, so the scan is a few array reads. In a sparse book it is longer: with two orders at opposite ends of a 25,001-level band, removing one scans almost the whole band to reach the other. When a side loses its last order there is no scan, because the resting-order count is zero. A `std::map` costs O(log P) every time, where P is the number of price levels on the side, but never scans.
 
 ## Build and test
 
@@ -81,7 +90,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-The test suite covers resting orders, matching across levels, FIFO within a level, partial fills, cancels, market orders, validation, and a full multi-step scenario (`FullWorkedExample`) that checks every trade and the book after each step. A randomized test also runs 20 seeds of 4,000 random operations each against a simple reference implementation (`tests/ReferenceBook`) and checks that the two books agree after every step.
+The test suite covers resting orders, matching across levels, FIFO within a level, partial fills, cancels, market orders, validation, the edges of the price band, and a full multi-step scenario (`FullWorkedExample`) that checks every trade and the book after each step. A randomized test also runs 20 seeds of 4,000 random operations each against a simple reference implementation (`tests/ReferenceBook`) and checks that the two books agree after every step.
 
 GitHub Actions builds the project and runs the tests on every push with both GCC and Clang, and runs them again in a Clang Debug build with AddressSanitizer and UndefinedBehaviorSanitizer, which catch memory errors and undefined behaviour.
 
@@ -95,25 +104,25 @@ cmake --build build-release --target orderbook_bench
 
 The benchmark generates 1,000,000 operations from a fixed seed: 60% limit orders, 30% cancels of a random earlier limit order, and 10% market orders. Limit prices follow a normal distribution around 10,000 ticks (standard deviation 20) and quantities are uniform from 1 to 100. Buys and sells share one mid price, so many limit orders cross and trade straight away.
 
-Every book is constructed with `OrderBook(ops.size())`, which pre-sizes the order pool and index. After one untimed warm-up run, the benchmark measures:
+Every book is constructed with `OrderBook(5000, 30000, ops.size())`, which sets the price band and pre-sizes the order pool and index. After one untimed warm-up run, the benchmark measures:
 
 - **Throughput:** 5 timed runs, each on a fresh book, reporting the median.
 - **Latency:** one more run on a fresh book that times every operation on its own and reports percentiles.
 
 | Throughput | Result |
 |---|---|
-| Operations per second | ~8.2 million |
-| Average time per op | ~122 ns |
+| Operations per second | ~10.2 million |
+| Average time per op | ~98 ns |
 
 | Latency per op | Result |
 |---|---|
 | p50 | 100 ns |
-| p90 | 300 ns |
+| p90 | 200–300 ns |
 | p99 | 500 ns |
-| p99.9 | 700–800 ns |
-| max | ~65–600 µs (a different op each run) |
+| p99.9 | 700 ns |
+| max | ~40–89 µs (a different op each run) |
 
-Measured on an Intel Core i9-12900KF, Windows 11, GCC 15.2 (MinGW-w64), `-O3` Release build. Throughput was about 8.2M ops/sec in two of three runs and 7.8M in the third, where all five timed runs were slower, which points to background load on the machine rather than the code.
+Measured on an Intel Core i9-12900KF, Windows 11, GCC 15.2 (MinGW-w64), `-O3` Release build. Seven runs of the benchmark gave between 10.04M and 10.27M ops/sec, with a median of 10.23M.
 
 Notes on the latency numbers:
 
@@ -145,12 +154,29 @@ The first version stored each price level as a `std::list<Order>`, so every rest
 | p99 | 600 ns | **500 ns** |
 | p99.9 | 800–900 ns | **700–800 ns** |
 
-Same benchmark, seed and machine for both. The average op got about 20 ns faster, but p99 and p99.9 each dropped by about 100 ns, which fits removing allocation: an occasional slow `malloc` shows up at p99 and above, and the pool makes no allocations once it has grown to size. The levels are still stored in a `std::map` and the index in a `std::unordered_map`, both node-based, so most of the remaining time is likely spent following their pointers.
+Same benchmark, seed and machine for both. The average op got about 20 ns faster, but p99 and p99.9 each dropped by about 100 ns, which fits removing allocation: an occasional slow `malloc` shows up at p99 and above, and the pool makes no allocations once it has grown to size. At that point the levels were still stored in a `std::map` and the index in a `std::unordered_map`, both node-based.
+
+### Flat price array vs `std::map`
+
+The levels on each side were then moved from a `std::map` keyed by price to the flat array described under [Design](#design):
+
+| | `std::map` levels | Flat price array |
+|---|---|---|
+| Throughput | ~8.2M ops/sec | **~10.2M ops/sec** (+25%) |
+| Average time per op | ~122 ns | **~98 ns** |
+| p50 | 100 ns | 100 ns |
+| p90 | 300 ns | 200–300 ns |
+| p99 | 500 ns | 500 ns |
+| p99.9 | 700–800 ns | 700 ns |
+
+Same benchmark, seed and machine for both. With the map, every order that rested had to walk the tree to find its level, following a pointer at each step, and creating or removing a level allocated or freed a tree node. With the array, the level is found by one subtraction and one array access, and levels are never created or removed. The benchmark's prices sit within a few dozen ticks of 10,000, so the levels it touches are next to each other in memory and the scan for the next level is short. That is the favourable case for a flat array; a book with orders spread thinly over a wide band would scan further.
+
+The order index is still a `std::unordered_map`, which is now the main node-based structure left on the hot path.
 
 ## Possible improvements
 
-- Keep a running total per level to make `VolumeAt` O(log P).
-- Replace the `std::map` of levels with a flat array indexed by price, to remove the remaining tree lookups and cache misses.
+- Keep a running total per level to make `VolumeAt` O(1).
+- Track which levels have orders in a bitmap, so the scan for the next level checks 64 levels per word instead of one at a time.
 - Order ids are handed out in sequence, so the `unordered_map` index could be a plain array indexed by id, trading memory for a lookup with no hashing.
 - Use a cycle counter (`rdtsc`) for latency, to get below the 100 ns resolution of `steady_clock` on Windows.
 - Pin the benchmark thread to one core and raise its priority, to reduce OS noise in the tail.

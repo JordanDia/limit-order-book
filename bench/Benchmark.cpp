@@ -109,7 +109,7 @@ int main()
 
     std::size_t expectedWork = 0;
     {
-        OrderBook warmup(ops.size());
+        OrderBook warmup(5000, 30000, ops.size());
         expectedWork = RunOps(warmup, ops);
     }
 
@@ -117,7 +117,7 @@ int main()
     
     for (int i = 0; i < 5; i++)
     {
-        OrderBook book(ops.size());
+        OrderBook book(5000, 30000, ops.size());
 
         const auto start = Clock::now();
         const std::size_t work = RunOps(book, ops);
@@ -134,7 +134,7 @@ int main()
     }
 
     {
-        OrderBook book(ops.size());
+        OrderBook book(5000, 30000, ops.size());
         std::vector<std::int64_t> latencies;
         latencies.reserve(ops.size());
 

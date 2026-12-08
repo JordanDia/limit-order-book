@@ -23,7 +23,7 @@ TEST(Randomized, MatchesReferenceBook)
     {
         SCOPED_TRACE("Seed Number: " + std::to_string(seed));
 
-        OrderBook orderBook;
+        OrderBook orderBook(5000, 30000, 1'000'000);
         ReferenceBook referenceBook;
 
         std::mt19937 gen(seed);
@@ -34,7 +34,6 @@ TEST(Randomized, MatchesReferenceBook)
         std::bernoulli_distribution invalidQty;
         std::bernoulli_distribution sideDist;
         std::bernoulli_distribution pickValidIdDist(0.7);
-
 
         std::vector<OrderId> orderIds;
 

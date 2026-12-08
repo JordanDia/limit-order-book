@@ -2,9 +2,13 @@
 #include "orderbook/OrderBook.hpp"
 #include "ReferenceBook.hpp"
 
+// Price band used by every test book: $50.00 to $300.00 in ticks
+constexpr Price kMinPrice = 5000;
+constexpr Price kMaxPrice = 30000;
+
 TEST(OrderBook, EmptyBookHasNoPrices)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
     EXPECT_FALSE(book.BestBid().has_value());
     EXPECT_FALSE(book.BestAsk().has_value());
     EXPECT_EQ(book.VolumeAt(Side::Buy, 15000), 0u);
@@ -12,7 +16,7 @@ TEST(OrderBook, EmptyBookHasNoPrices)
 
 TEST(OrderBook, OneBuyLimitRests)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
     AddResult result = book.AddLimit(Side::Buy, 15000, 1u);
 
     EXPECT_EQ(book.BestBid(), 15000);
@@ -23,7 +27,7 @@ TEST(OrderBook, OneBuyLimitRests)
 
 TEST(OrderBook, TwoBuysAtDifferentPrices)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
     book.AddLimit(Side::Buy, 14000, 1u);
     book.AddLimit(Side::Buy, 15000, 1u);
 
@@ -37,7 +41,7 @@ TEST(OrderBook, TwoBuysAtDifferentPrices)
 
 TEST(OrderBook, VolumeAtEqualsTotalRestingShares)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
     book.AddLimit(Side::Buy, 15000, 100u);
     book.AddLimit(Side::Buy, 15000, 300u);
 
@@ -46,7 +50,7 @@ TEST(OrderBook, VolumeAtEqualsTotalRestingShares)
 
 TEST(OrderBook, BuyBelowBestAskDoesNotTrade)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
     book.AddLimit(Side::Sell, 16000, 100u);
     book.AddLimit(Side::Buy, 14000, 100u);
 
@@ -56,7 +60,7 @@ TEST(OrderBook, BuyBelowBestAskDoesNotTrade)
 
 TEST(OrderBook, IdsKeepGoingUp)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
 
     OrderId currentId = 1;
     for (std::size_t i = 0; i < 10; i++)
@@ -74,7 +78,7 @@ TEST(OrderBook, IdsKeepGoingUp)
 
 TEST(OrderBook, VolumeAtEmptyLevelReturnsZeroOnNonEmptyBook)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
     book.AddLimit(Side::Sell, 16000, 100u);
 
     EXPECT_EQ(book.VolumeAt(Side::Sell, 15000), 0);
@@ -83,7 +87,7 @@ TEST(OrderBook, VolumeAtEmptyLevelReturnsZeroOnNonEmptyBook)
 
 TEST(OrderBook, QueryDoesNotChangeBook)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
     book.AddLimit(Side::Buy, 15000, 100u);
     book.VolumeAt(Side::Buy, 16000);
 
@@ -96,7 +100,7 @@ TEST(OrderBook, QueryDoesNotChangeBook)
 
 TEST(OrderBook, BuyAtBestAskFullyFills)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
     AddResult sell = book.AddLimit(Side::Sell, 16000, 100u);
     AddResult buy = book.AddLimit(Side::Buy, 16000, 100u);
 
@@ -113,7 +117,7 @@ TEST(OrderBook, BuyAtBestAskFullyFills)
 
 TEST(OrderBook, TradeHappensAtRestingPrice)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
     book.AddLimit(Side::Sell, 10000, 100u);
     AddResult buy = book.AddLimit(Side::Buy, 12000, 100u);
 
@@ -124,7 +128,7 @@ TEST(OrderBook, TradeHappensAtRestingPrice)
 
 TEST(OrderBook, PartialFillLeavesRemainderResting)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
     AddResult buy = book.AddLimit(Side::Buy, 12000, 50u);
     AddResult sell = book.AddLimit(Side::Sell, 10000, 100u);
     
@@ -140,7 +144,7 @@ TEST(OrderBook, PartialFillLeavesRemainderResting)
 
 TEST(OrderBook, PartialFillOfRestingOrder)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
     AddResult buy = book.AddLimit(Side::Buy, 12000, 100u);
     AddResult sell = book.AddLimit(Side::Sell, 10000, 50u);
     
@@ -156,7 +160,7 @@ TEST(OrderBook, PartialFillOfRestingOrder)
 
 TEST(OrderBook, FifoWithinLevel)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
     AddResult s1 = book.AddLimit(Side::Sell, 10000, 100u);
     AddResult s2 = book.AddLimit(Side::Sell, 10000, 50u);
     AddResult b1 = book.AddLimit(Side::Buy, 10000, 150u);
@@ -172,7 +176,7 @@ TEST(OrderBook, FifoWithinLevel)
 
 TEST(OrderBook, SweepsMultipleLevels)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
     book.AddLimit(Side::Sell, 16000, 100u);
     book.AddLimit(Side::Sell, 16100, 50u);
     book.AddLimit(Side::Sell, 16200, 50u);
@@ -189,7 +193,7 @@ TEST(OrderBook, SweepsMultipleLevels)
 
 TEST(OrderBook, CancelRemovesOrder)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
     AddResult buy = book.AddLimit(Side::Buy, 12000, 50u);
     bool cancelResult = book.Cancel(buy.id.value());
 
@@ -201,7 +205,7 @@ TEST(OrderBook, CancelRemovesOrder)
 
 TEST(OrderBook, CancelUnknownIdReturnsFalse)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
     AddResult buy = book.AddLimit(Side::Buy, 12000, 50u);
     bool cancelResult = book.Cancel(buy.id.value() + 5);
 
@@ -210,7 +214,7 @@ TEST(OrderBook, CancelUnknownIdReturnsFalse)
 
 TEST(OrderBook, CancelTwiceReturnsFalse)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
     AddResult buy = book.AddLimit(Side::Buy, 12000, 50u);
     bool c1 = book.Cancel(buy.id.value());
     bool c2 = book.Cancel(buy.id.value());
@@ -221,7 +225,7 @@ TEST(OrderBook, CancelTwiceReturnsFalse)
 
 TEST(OrderBook, CancelFilledOrderReturnsFalse)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
     AddResult buy = book.AddLimit(Side::Buy, 12000, 50u);
     AddResult sell = book.AddLimit(Side::Sell, 11000, 100u);
 
@@ -234,7 +238,7 @@ TEST(OrderBook, CancelFilledOrderReturnsFalse)
 
 TEST(OrderBook, CancelLeavesOtherOrdersAtLevel)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
     AddResult b1 = book.AddLimit(Side::Buy, 12000, 50u);
     AddResult b2 = book.AddLimit(Side::Buy, 12000, 50u);
 
@@ -253,7 +257,7 @@ TEST(OrderBook, CancelLeavesOtherOrdersAtLevel)
 
 TEST(OrderBook, CancelledOrderDoesNotMatch)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
     AddResult sell = book.AddLimit(Side::Sell, 12000, 50u);
 
     bool c1 = book.Cancel(sell.id.value());
@@ -267,7 +271,7 @@ TEST(OrderBook, CancelledOrderDoesNotMatch)
 
 TEST(OrderBook, CancelBestBidMovesToNextLevel)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
     AddResult b1 = book.AddLimit(Side::Buy, 10000, 100u);
 
     EXPECT_EQ(book.BestBid(), 10000);
@@ -281,7 +285,7 @@ TEST(OrderBook, CancelBestBidMovesToNextLevel)
 
 TEST(OrderBook, CancelLastOrderAtLevel)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
     book.AddLimit(Side::Buy, 10000, 25u);
     book.AddLimit(Side::Buy, 10000, 50u);
     AddResult b3 = book.AddLimit(Side::Buy, 11000, 100u);
@@ -296,7 +300,7 @@ TEST(OrderBook, CancelLastOrderAtLevel)
 
 TEST(OrderBook, CancelOrderAtOldPrice)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
     AddResult b1 = book.AddLimit(Side::Buy, 10000, 25u);
     book.AddLimit(Side::Buy, 11000, 50u);
 
@@ -310,7 +314,7 @@ TEST(OrderBook, CancelOrderAtOldPrice)
 
 TEST(OrderBook, CancelPartiallyFilledOrder)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
     AddResult b1 = book.AddLimit(Side::Buy, 10000, 500u);
     book.AddLimit(Side::Sell, 9000, 50u);
 
@@ -324,7 +328,7 @@ TEST(OrderBook, CancelPartiallyFilledOrder)
 
 TEST(OrderBook, MarketBuyFillsAskInPriceOrder)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
     book.AddLimit(Side::Sell, 10100, 100u);
     book.AddLimit(Side::Sell, 10200, 100u);
     AddResult marketBuy = book.AddMarket(Side::Buy, 200u);
@@ -336,7 +340,7 @@ TEST(OrderBook, MarketBuyFillsAskInPriceOrder)
 
 TEST(OrderBook, MarketSellFillsBidsInPriceOrder)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
     book.AddLimit(Side::Buy, 10100, 100u);
     book.AddLimit(Side::Buy, 10200, 100u);
     AddResult marketSell = book.AddMarket(Side::Sell, 200u);
@@ -348,7 +352,7 @@ TEST(OrderBook, MarketSellFillsBidsInPriceOrder)
 
 TEST(OrderBook, MarketOrderLeftoverDoesNotRest)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
     book.AddLimit(Side::Sell, 10000, 50u);
     AddResult marketBuy = book.AddMarket(Side::Buy, 80u);
 
@@ -362,7 +366,7 @@ TEST(OrderBook, MarketOrderLeftoverDoesNotRest)
 
 TEST(OrderBook, MarketOrderIntoEmptySideMakesNoTrades)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
     AddResult marketBuy = book.AddMarket(Side::Buy, 200u);
 
     EXPECT_TRUE(marketBuy.trades.empty());
@@ -372,7 +376,7 @@ TEST(OrderBook, MarketOrderIntoEmptySideMakesNoTrades)
 
 TEST(OrderBook, MarketOrderGetsIdButDoesNotRest)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
     book.AddLimit(Side::Sell, 10000, 50u);
     AddResult marketBuy = book.AddMarket(Side::Buy, 200u);
     AddResult sell = book.AddLimit(Side::Sell, 12000, 50u);
@@ -386,7 +390,7 @@ TEST(OrderBook, MarketOrderGetsIdButDoesNotRest)
 
 TEST(OrderBook, MarketOrderTradesAtRestingPrice)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
     book.AddLimit(Side::Sell, 10000, 50u);
     AddResult marketBuy = book.AddMarket(Side::Buy, 100);
 
@@ -396,7 +400,7 @@ TEST(OrderBook, MarketOrderTradesAtRestingPrice)
 
 TEST(OrderBook, ZeroQuantityLimitIsRejected)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
     book.AddLimit(Side::Sell, 10000, 100u);
     AddResult buy = book.AddLimit(Side::Buy, 10000, 0u);
 
@@ -407,7 +411,7 @@ TEST(OrderBook, ZeroQuantityLimitIsRejected)
 
 TEST(OrderBook, ZeroQuantityMarketIsRejected)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
     book.AddLimit(Side::Sell, 10000, 100u);
     AddResult marketBuy = book.AddMarket(Side::Buy, 0u);
 
@@ -418,7 +422,7 @@ TEST(OrderBook, ZeroQuantityMarketIsRejected)
 
 TEST(OrderBook, NonPositiveLimitPriceIsRejected)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
     book.AddLimit(Side::Buy, 10000, 200u);
     AddResult bad1 = book.AddLimit(Side::Sell, -100, 100u);
     AddResult bad2 = book.AddLimit(Side::Sell, 0, 100u);
@@ -435,7 +439,7 @@ TEST(OrderBook, NonPositiveLimitPriceIsRejected)
 
 TEST(OrderBook, SlotReuse)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
     AddResult b1 = book.AddLimit(Side::Buy, 20000, 100u);
     
     ASSERT_TRUE(b1.id.has_value());
@@ -459,7 +463,7 @@ TEST(OrderBook, SlotReuse)
 TEST(OrderBook, SlotGrowth)
 {
     // Reserve 2 slots so the pool has to grow many times
-    OrderBook book(2);
+    OrderBook book(kMinPrice, kMaxPrice, 2);
     constexpr int kOrders = 1000;
     constexpr Price kBasePrice = 10000;
     constexpr int kLevels = 5;
@@ -528,7 +532,7 @@ TEST(OrderBook, SlotGrowth)
 
 TEST(OrderBook, FullWorkedExample)
 {
-    OrderBook book;
+    OrderBook book(kMinPrice, kMaxPrice);
 
     // Starting book
     OrderId b1 = *book.AddLimit(Side::Buy, 15000, 200u).id;
@@ -601,6 +605,81 @@ TEST(OrderBook, FullWorkedExample)
     EXPECT_EQ(book.VolumeAt(Side::Buy, 15000), 0u);
     EXPECT_EQ(book.BestBid(), 14999);
     EXPECT_EQ(book.BestAsk(), 15002);
+}
+
+TEST(OrderBook, OrdersAtMinMaxPriceAccepted)
+{
+    OrderBook book(5000, 30000);
+
+    AddResult s1 = book.AddLimit(Side::Buy, 5000, 100u);
+    AddResult s2 = book.AddLimit(Side::Buy, 30000, 100u);
+    AddResult s3 = book.AddLimit(Side::Buy, 30001, 100u);
+
+    EXPECT_TRUE(s1.id.has_value());
+    EXPECT_TRUE(s2.id.has_value());
+    EXPECT_FALSE(s3.id.has_value());
+}
+
+TEST(OrderBook, VolumeAtOutsidePriceBand)
+{
+    OrderBook book(5000, 30000);
+    EXPECT_EQ(book.VolumeAt(Side::Buy, 0), 0);
+    EXPECT_EQ(book.VolumeAt(Side::Buy, 4999), 0);
+    EXPECT_EQ(book.VolumeAt(Side::Buy, 30001), 0);
+}
+
+TEST(OrderBook, CancelBestAskMovesUp)
+{
+    OrderBook book(5000, 30000);
+    AddResult s1 = book.AddLimit(Side::Sell, 16000, 100u);
+    AddResult s2 = book.AddLimit(Side::Sell, 16100, 100u);
+    AddResult s3 = book.AddLimit(Side::Sell, 16300, 100u);
+    
+    book.Cancel(*s1.id);
+    EXPECT_EQ(book.BestAsk(), 16100);
+    book.Cancel(*s2.id);
+    EXPECT_EQ(book.BestAsk(), 16300);
+}
+
+TEST(OrderBook, SideEmptiedThenRefilled)
+{
+    OrderBook book(5000, 30000);
+    AddResult s1 = book.AddLimit(Side::Buy, 15000, 100u);
+
+    book.Cancel(s1.id.value());
+    EXPECT_EQ(book.BestBid(), std::nullopt);
+    
+    AddResult s2 = book.AddLimit(Side::Buy, 12000, 100u);
+    EXPECT_EQ(book.BestBid(), 12000);
+}
+
+TEST(OrderBook, SideEmptiedByFillsThenRefilled)
+{
+    OrderBook book(5000, 30000);
+    AddResult s1 = book.AddLimit(Side::Sell, 16000, 100u);
+
+    book.AddMarket(Side::Buy, 100u);
+
+    EXPECT_EQ(book.BestAsk(), std::nullopt);
+    
+    AddResult s2 = book.AddLimit(Side::Sell, 17000, 100u);
+    EXPECT_EQ(book.BestAsk(), 17000);
+
+}
+
+TEST(OrderBook, BelowBandRejected)
+{
+    OrderBook book(5000, 30000);
+    AddResult s1 = book.AddLimit(Side::Buy, 4999, 100u);
+    AddResult s2 = book.AddLimit(Side::Buy, 6000, 100u);
+
+    EXPECT_FALSE(s1.id.has_value());
+    EXPECT_TRUE(s2.id.has_value() && s2.id.value() == 1);
+}
+
+TEST(OrderBook, ReversedBandThrows)
+{
+    EXPECT_THROW(OrderBook book(30000, 5000), std::invalid_argument);
 }
 
 TEST(ReferenceBook, FullWorkedExample)

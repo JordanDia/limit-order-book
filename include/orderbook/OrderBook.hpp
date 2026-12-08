@@ -1,9 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <optional>
-#include <map>
 #include <vector>
-#include <functional>
 #include <unordered_map>
 #include <limits>
 
@@ -55,21 +53,17 @@ struct Level
     Slot tail = NIL;
 };
 
-using BidMap = std::map<Price, Level, std::greater<Price>>;
-using AskMap = std::map<Price, Level>;
-
 struct OrderLocation
 {
     Side side;
-    BidMap::iterator bidLevel;
-    AskMap::iterator askLevel;
+    std::uint32_t level;
     Slot slot;
 };
 
 class OrderBook {
 public:
 
-    explicit OrderBook(std::size_t expectedOrders = 0);
+    explicit OrderBook(Price minPrice, Price maxPrice, std::size_t expectedOrders = 0);
 
     AddResult AddLimit(Side side, Price price, Quantity qty);
     AddResult AddMarket(Side side, Quantity qty);
@@ -82,8 +76,7 @@ public:
 
 private:
 
-    template<typename OppositeBook>
-    void Match(Order& incoming, OppositeBook& opposite, std::vector<Trade>& trades);
+    void Match(Order& incoming, std::vector<Level>& opposite, std::vector<Trade>& trades);
     void MatchIncoming(Order& incoming, std::vector<Trade>& trades);
 
     Slot Allocate(const Order& order);
@@ -91,11 +84,23 @@ private:
     void PushBack(Level& level, Slot s);
     void Unlink(Level& level, Slot s);
 
+    void UpdateBestBid();
+    void UpdateBestAsk();
+
 private:
 
     OrderId m_nextId = 1;
-    BidMap m_bids;
-    AskMap m_asks;
+    std::vector<Level> m_bids;
+    std::vector<Level> m_asks;
+
+    std::size_t m_bestBidIndex = 0;
+    std::size_t m_bestAskIndex = 0;
+
+    Price m_minPrice;
+    Price m_maxPrice;
+
+    std::size_t m_restingBids = 0;
+    std::size_t m_restingAsks = 0;
     
     Slot m_freeHead = NIL;
     std::vector<OrderNode> m_orders;
